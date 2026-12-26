@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ljustest</title>
+<style>
+  body { margin: 0; height: 100vh; overflow: hidden; background: #dfe4e6; font: 17px/1.4 system-ui, sans-serif; color: #17201f; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+  label { position: absolute; left: 16px; right: 16px; bottom: 12px; display: flex; align-items: center; gap: 14px; max-width: 360px; min-height: 44px; }
+  input { flex: 1; min-width: 0; height: 44px; accent-color: #0a5c63; }
+</style>
+</head>
+<body>
+<canvas></canvas>
+<label>Blankhet <input type="range" min="0" max="1" step=".01" value=".6"></label>
+<script>
+const duk = document.querySelector("canvas"), reglage = document.querySelector("input"), gl = duk.getContext("webgl");
+let ljus = [-.45, .55], vantar = false;
+if (!gl) document.body.textContent = "Din webbläsare stöder inte WebGL, så testet kan inte köras.";
+else {
+  const kod = `precision highp float; uniform vec2 storlek, ljus; uniform float blank;
+  float rund(vec3 p, vec3 b, float r){ vec3 q = abs(p) - b + r; return length(max(q,0.)) + min(max(q.x,max(q.y,q.z)),0.) - r; }
+  float form(vec3 p){ return min(length(p-vec3(-.75,.8,0.))-.8, min(rund(p-vec3(.95,.55,-.1),vec3(.55),.1), length(vec2(length(p.xz-vec2(.35,1.25))-.32,p.y-.13))-.13)); }
+  float scen(vec3 p){ return min(p.y, form(p)); }
+  void main(){
+    vec2 u = (2.*gl_FragCoord.xy - storlek) / min(storlek.x, storlek.y*1.25);
+    vec3 o = vec3(0.,2.4,6.), f = normalize(vec3(0.,.65,0.)-o), h = normalize(cross(f,vec3(0.,1.,0.))), d = normalize(h*u.x + cross(h,f)*u.y + f*2.6);
+    float t = 0.; for(int i=0;i<90;i++){ t += scen(o+d*t); if(t>40.) break; }
+    vec3 bak = vec3(.74,.78,.79); if(t>40.){ gl_FragColor = vec4(pow(bak,vec3(.4545)),1.); return; }
+    vec3 p = o+d*t; vec2 e = vec2(.001,0.);
+    vec3 n = normalize(vec3(scen(p+e.xyy)-scen(p-e.xyy), scen(p+e.yxy)-scen(p-e.yxy), scen(p+e.yyx)-scen(p-e.yyx)));
+    vec3 lp = vec3(ljus.x*4.5, 2.6+ljus.y*1.6, 2.6-ljus.y*1.5), l = normalize(lp-p);
+    float s = 1., q = .03, m = length(lp-p); for(int i=0;i<40;i++){ float a = scen(p+n*.01+l*q); s = min(s,.5+6.*a/q*.5); q += clamp(a,.02,.2); if(q>m) break; }
+    s = clamp(s,0.,1.); s = s*s*(3.-2.*s);
+    float ao = 1.; for(int i=1;i<5;i++){ float a = .09*float(i); ao -= (a-scen(p+n*a))*.55; } ao = clamp(ao,.15,1.);
+    bool form_ = form(p) < p.y; vec3 farg = form_ ? (p.x<-.0 && p.y>.0 && length(p-vec3(-.75,.8,0.))<.82 ? vec3(.04,.27,.30) : vec3(.72,.70,.66)) : vec3(.70,.74,.75);
+    float dif = max(dot(n,l),0.)*s, glans = form_ ? pow(max(dot(n,normalize(l-d)),0.), exp2(2.+blank*8.))*dif*mix(.08,1.6,blank*blank) : 0.;
+    vec3 c = farg*(.32*ao*(.7+.3*n.y) + 1.05*dif) + glans + (form_ ? .3*blank*ao*pow(1.-max(dot(n,-d),0.),4.) : 0.);
+    c = mix(c, bak, smoothstep(7.,16.,t));
+    gl_FragColor = vec4(pow(clamp(c/(1.+.12*c),0.,1.),vec3(.4545)),1.);
+  }`;
+  const p = gl.createProgram();
+  for (const [typ, text] of [[gl.VERTEX_SHADER, "attribute vec2 a; void main(){ gl_Position = vec4(a,0.,1.); }"], [gl.FRAGMENT_SHADER, kod]]) {
+    const s = gl.createShader(typ); gl.shaderSource(s, text); gl.compileShader(s); gl.attachShader(p, s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s));
+  }
+  gl.linkProgram(p); gl.useProgram(p);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,3,-1,-1,3]), gl.STATIC_DRAW);
+  const a = gl.getAttribLocation(p, "a"); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+  const u = n => gl.getUniformLocation(p, n);
+
+  // Ritar bara om när något ändras, så att mobilen inte blir varm.
+  const rita = () => {
+    if (vantar) return; vantar = true;
+    requestAnimationFrame(() => {
+      vantar = false;
+      const s = Math.min(devicePixelRatio, 1.5); duk.width = innerWidth*s; duk.height = innerHeight*s;
+      gl.viewport(0, 0, duk.width, duk.height);
+      gl.uniform2f(u("storlek"), duk.width, duk.height); gl.uniform2f(u("ljus"), ...ljus); gl.uniform1f(u("blank"), +reglage.value);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    });
+  };
+  duk.onpointermove = duk.onpointerdown = e => { ljus = [e.clientX/innerWidth*2-1, 1-e.clientY/innerHeight*2]; rita(); };
+  reglage.oninput = rita; addEventListener("resize", rita); rita();
+}
+</script>
+</body>
+</html>
